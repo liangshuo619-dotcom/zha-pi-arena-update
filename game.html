@@ -5420,7 +5420,7 @@ function angleLerp(a, b, t) {
    a bad save must never block boot. Legacy keys (zhaPiFps / zhaPiCam from
    before the unified save) are migrated on first read and removed on the
    next write, so a reset can never resurrect them. */
-var GAME_VERSION = "1.11.2";   // 云端更新比对用；发新版时同步改这里和 APK versionName
+var GAME_VERSION = "1.11.3";   // 云端更新比对用；发新版时同步改这里和 APK versionName
 var SAVE_KEY = "oneVsOneSaveV1", SAVE_VERSION = 2;   // v2: skill freedom fields + sets/history; v1 saves migrate
 var LEGACY_SAVE_KEYS = ["zhaPiFps", "zhaPiCam"];
 var suppressSave = 0;
@@ -5742,6 +5742,7 @@ function resetAdaptivePr() {
 function updateAdaptivePr(rawDt, actualMs) {
   if (!renderer || actualMs <= 0 || actualMs > 100) return;   // hitches/tab-switch don't vote
   frameMsEma = frameMsEma ? frameMsEma * 0.88 + actualMs * 0.12 : actualMs;
+  updateFxShed();
   if (_prCoolT > 0) { _prCoolT -= rawDt; return; }
   if (_prUpLockT > 0) _prUpLockT -= rawDt;
   var interval = frameBudgetMs();   // 8.3ms at 120, 11.1 at 90, 16.7 at 60
@@ -5769,18 +5770,32 @@ function updateAdaptivePr(rawDt, actualMs) {
 /* 不开阴影: real shadow maps off on every tier, permanently. */
 function shadowEnabled() { return false; }
 function glowEnabled() { return quality().glow && targetFps < 120; }
-function fxShedK() {
-  /* frame time over budget: secondary particles thin out first */
-  return frameMsEma > frameBudgetMs() * 1.3 ? 0.55 : 1;
+/* 1.11.3 frame-drop load shedding: when rendered frames slip past 1.3x
+   budget, secondary layers (glow sprites, pollen, residue, particle
+   count/life, fx budget) thin out first; the hit flash, telegraph
+   boundary, projectile core and resolution are never cut. Hysteresis
+   (enter 1.3x, exit 1.08x) keeps it from flapping. */
+var _fxShed = false;
+function fxShedK() { return _fxShed ? 0.55 : 1; }
+function applyGlowVisibility() {
+  var glow = glowEnabled() && !_fxShed;
+  for (var gi = 0; gi < _glowSprites.length; gi++) _glowSprites[gi].visible = glow;
+  if (pollenPts) pollenPts.visible = glow;
+}
+function updateFxShed() {
+  var budget = frameBudgetMs();
+  if (!_fxShed && frameMsEma > budget * 1.3) { _fxShed = true; applyGlowVisibility(); }
+  else if (_fxShed && frameMsEma < budget * 1.08) { _fxShed = false; applyGlowVisibility(); }
 }
 function particleMul() {
   return quality().particle * (targetFps >= 120 ? 0.75 : targetFps >= 90 ? 0.85 : 1) * fxShedK();
 }
 /* Hard cap on simultaneous transparent effect draws. */
 function fxBudget() {
-  if (targetFps >= 120) return 10;
-  if (qualityIdx === 2) return 12;
-  return targetFps >= 90 ? 14 : 16;
+  var base = targetFps >= 120 ? 10
+    : qualityIdx === 2 ? 12
+    : targetFps >= 90 ? 14 : 16;
+  return _fxShed ? Math.max(6, base - 4) : base;
 }
 function syncQualityTag() {
   var fq = document.getElementById("fpsQuality");
@@ -5895,9 +5910,7 @@ function applyQuality() {
   renderer.shadowMap.enabled = false;   // 不开阴影: no shadow pass, any tier
   fakeShadows.forEach(function (m) { m.visible = contactShadowOn; });
   if (decorGroup) decorGroup.visible = q.decor;
-  var glow = glowEnabled();             // glow sprites + pollen off at 120fps
-  for (var gi = 0; gi < _glowSprites.length; gi++) _glowSprites[gi].visible = glow;
-  if (pollenPts) pollenPts.visible = glow;
+  applyGlowVisibility();                // glow sprites + pollen off at 120fps / when shedding
   if (groundTex && groundMesh && groundTex.image && groundTex.image.width !== q.tex) {
     var oldTex = groundTex;
     groundTex = groundTexture(q.tex);
@@ -6153,10 +6166,13 @@ function mergedMesh(parts, material) {
   var geo = THREE.BufferGeometryUtils.mergeGeometries(geos, false);
   return new THREE.Mesh(geo, material || new THREE.MeshLambertMaterial({ vertexColors: true }));
 }
+/* Meshes whose local transform never changes (only their parent joint
+   moves) skip the per-render matrix compose. */
+function freezeLocal(o) { o.matrixAutoUpdate = false; o.updateMatrix(); return o; }
 var _blobGeo = null, _blobMat = null;
 function blobAssets() {
   if (!_blobGeo) {
-    _blobGeo = new THREE.CircleGeometry(1, 28);
+    _blobGeo = new THREE.CircleGeometry(1, 20);
     /* soft radial falloff with a darker core: reads as a real contact
        shadow instead of a hard-edged grey disc (均衡/流畅档) */
     var c = document.createElement("canvas"); c.width = c.height = 128;
@@ -6275,7 +6291,7 @@ function buildArena() {
     return a + ((t ^ t >>> 14) >>> 0) / 4294967296 * (b - a);
   }
   /* gradient sky dome: 1 draw, replaces the flat background colour */
-  var sky = new THREE.Mesh(new THREE.SphereGeometry(300, 28, 16),
+  var sky = new THREE.Mesh(new THREE.SphereGeometry(300, 18, 10),
     new THREE.MeshBasicMaterial({ map: skyTexture(), side: THREE.BackSide, fog: false,
       depthWrite: false, toneMapped: false }));   // ACES would grey the blue out
   sky.renderOrder = -10; sky.frustumCulled = false;
@@ -6389,10 +6405,10 @@ function buildArena() {
   });
   // heal pads + banner poles at spawns (rings / flags instanced below)
   SPAWN.forEach(function (s, team) {
-    parts.push([new THREE.CylinderGeometry(3.9, 4.1, 0.22, 40), 0xb8ab8d, s.x, 0.11, s.z]);
-    parts.push([new THREE.CylinderGeometry(3.35, 3.5, 0.3, 40), 0xe3d8bc, s.x, 0.15, s.z]);
-    parts.push([new THREE.TorusGeometry(3.55, 0.13, 8, 40), TEAM_COLOR[team], s.x, 0.3, s.z, Math.PI / 2, 0, 0]);
-    parts.push([new THREE.TorusGeometry(1.7, 0.09, 8, 32), TEAM_COLOR[team], s.x, 0.32, s.z, Math.PI / 2, 0, 0]);
+    parts.push([new THREE.CylinderGeometry(3.9, 4.1, 0.22, 28), 0xb8ab8d, s.x, 0.11, s.z]);
+    parts.push([new THREE.CylinderGeometry(3.35, 3.5, 0.3, 28), 0xe3d8bc, s.x, 0.15, s.z]);
+    parts.push([new THREE.TorusGeometry(3.55, 0.13, 6, 28), TEAM_COLOR[team], s.x, 0.3, s.z, Math.PI / 2, 0, 0]);
+    parts.push([new THREE.TorusGeometry(1.7, 0.09, 6, 24), TEAM_COLOR[team], s.x, 0.32, s.z, Math.PI / 2, 0, 0]);
     parts.push([new THREE.CylinderGeometry(0.75, 0.9, 0.34, 8), TEAM_COLOR[team], s.x, 0.17, s.z]);
     for (var hp2 = 0; hp2 < 4; hp2++) {
       var ha = hp2 * Math.PI / 2 + Math.PI / 4;
@@ -6426,7 +6442,7 @@ function buildArena() {
     m4.compose(v, q, sv); mesh.setMatrixAt(i, m4);
   }
   // golden orbs: corner towers + pillar tops + heal-pad posts, one instanced draw
-  var orbs = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 14, 10),
+  var orbs = new THREE.InstancedMesh(new THREE.SphereGeometry(0.5, 10, 7),
     new THREE.MeshLambertMaterial({ color: 0xffd94d, emissive: 0x996600 }), orbSpots.length);
   orbSpots.forEach(function (o, i) { setInst(orbs, i, o[0], o[1], o[2], 0, 0, 0, o[3], o[3], o[3]); });
   orbs.instanceMatrix.needsUpdate = true;
@@ -6444,15 +6460,16 @@ function buildArena() {
   world.add(canopies);
   /* decor-tier instanced dressing: fruit, bushes, rocks, grass tufts, flowers.
      Each family is ONE draw call and hides whole on the 流畅 tier. */
-  var fruit = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.15, 0),
-    new THREE.MeshLambertMaterial({ color: 0xffffff }), fruitSpots.length);
+  /* fruit + flowers share geometry/scale family: one instanced draw for
+     both (flower instances are filled further down, preserving the
+     seeded placement order of everything between) */
+  var decorDots = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.15, 0),
+    new THREE.MeshLambertMaterial({ color: 0xffffff }), fruitSpots.length + 56);
   fruitSpots.forEach(function (f, i) {
-    setInst(fruit, i, f[0], f[1], f[2], 0, 0, 0, 1, 1, 1);
-    fruit.setColorAt(i, col.setHex([0xff8a3a, 0xff5347, 0xffd94d][i % 3]));
+    setInst(decorDots, i, f[0], f[1], f[2], 0, 0, 0, 1, 1, 1);
+    decorDots.setColorAt(i, col.setHex([0xff8a3a, 0xff5347, 0xffd94d][i % 3]));
   });
-  fruit.instanceMatrix.needsUpdate = true;
-  if (fruit.instanceColor) fruit.instanceColor.needsUpdate = true;
-  decorGroup.add(fruit);
+  decorGroup.add(decorDots);
   var bushes = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.62, 1),
     new THREE.MeshLambertMaterial({ color: 0xffffff, flatShading: true }), 18);
   for (var bu = 0; bu < 18; bu++) {
@@ -6488,17 +6505,15 @@ function buildArena() {
   tufts.instanceMatrix.needsUpdate = true;
   if (tufts.instanceColor) tufts.instanceColor.needsUpdate = true;
   decorGroup.add(tufts);
-  var flowers = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.15, 0),
-    new THREE.MeshLambertMaterial({ color: 0xffffff }), 56);
   for (var f = 0; f < 56; f++) {
     var fx2 = srand(-ARENA_RX + 2, ARENA_RX - 2), fz2 = srand(-ARENA_RZ + 2, ARENA_RZ - 2);
     if (Math.abs(fz2) < 3.2) fz2 += fz2 >= 0 ? 4 : -4;
-    setInst(flowers, f, fx2, 0.2, fz2, 0, 0, 0, 1, 0.8, 1);
-    flowers.setColorAt(f, col.setHex([0xff7ab0, 0xffd94d, 0xffffff, 0xb78bff, 0xff8a5e][f % 5]));
+    setInst(decorDots, fruitSpots.length + f, fx2, 0.2, fz2, 0, 0, 0, 1, 0.8, 1);
+    decorDots.setColorAt(fruitSpots.length + f,
+      col.setHex([0xff7ab0, 0xffd94d, 0xffffff, 0xb78bff, 0xff8a5e][f % 5]));
   }
-  flowers.instanceMatrix.needsUpdate = true;
-  if (flowers.instanceColor) flowers.instanceColor.needsUpdate = true;
-  decorGroup.add(flowers);
+  decorDots.instanceMatrix.needsUpdate = true;
+  if (decorDots.instanceColor) decorDots.instanceColor.needsUpdate = true;
   /* drifting pollen motes: one Points draw, positions nudged at decor cadence */
   var pollenCount = 90;
   pollenBase = new Float32Array(pollenCount * 3);
@@ -6510,14 +6525,16 @@ function buildArena() {
     pollenPos.set(pollenBase.subarray(po * 3, po * 3 + 3), po * 3);
   }
   var pollenGeo = new THREE.BufferGeometry();
-  pollenGeo.setAttribute("position", new THREE.BufferAttribute(pollenPos, 3));
+  var pollenAttr = new THREE.BufferAttribute(pollenPos, 3);
+  pollenAttr.setUsage(THREE.DynamicDrawUsage);
+  pollenGeo.setAttribute("position", pollenAttr);
   pollenPts = new THREE.Points(pollenGeo, new THREE.PointsMaterial({
     size: 0.16, map: softDot(), color: 0xfff3b0, transparent: true, opacity: 0.55,
     depthWrite: false, blending: THREE.AdditiveBlending }));
   pollenPts.frustumCulled = false; pollenPts.renderOrder = 3;
   decorGroup.add(pollenPts);
   // heal-pad rings: instanced, pulsed in updateWorld
-  healRingMesh = new THREE.InstancedMesh(new THREE.RingGeometry(2.7, 3.35, 64),
+  healRingMesh = new THREE.InstancedMesh(new THREE.RingGeometry(2.7, 3.35, 40),
     new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.75,
       side: THREE.DoubleSide, depthWrite: false }), SPAWN.length);
   healRingMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -6586,6 +6603,7 @@ function buildArena() {
   var halo = new THREE.Mesh(new THREE.RingGeometry(1.15, 1.45, 28),
     new THREE.MeshBasicMaterial({ color: 0xffd94d, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false }));
   halo.rotation.x = -Math.PI / 2; halo.position.y = -1.1; buffOrb.add(halo);
+  [star, core, halo].forEach(function (o) { o.matrixAutoUpdate = false; o.updateMatrix(); });
   buffOrb.position.set(0, 1.5, 0); buffOrb.visible = false;
   scene.add(buffOrb);
   /* Static scenery never moves: freeze local matrices so the per-render
@@ -6593,8 +6611,8 @@ function buildArena() {
      healRing / flag / islands still update; only mesh transforms fix.
      Shadow audit: no shadow map on any tier (不开阴影, 1.11.2); the only
      ground cue is one soft contact blob per hero, toggleable in settings. */
-  [world, decorGroup, ground, decor, orbs, canopies, fruit, bushes, rocks, tufts,
-   flowers, pollenPts, healRingMesh, flagMesh, islandDiscMesh, islandTreeMesh].forEach(function (o) {
+  [world, decorGroup, ground, decor, orbs, canopies, decorDots, bushes, rocks, tufts,
+   pollenPts, healRingMesh, flagMesh, islandDiscMesh, islandTreeMesh].forEach(function (o) {
     o.matrixAutoUpdate = false; o.updateMatrix();
   });
 }
@@ -6806,6 +6824,28 @@ function limbMesh(r, len, color, material, jointColor) {
     [new THREE.SphereGeometry(r * 1.18, 9, 7), jointColor != null ? jointColor : color, 0, -len, 0]
   ], material);
 }
+var _teamRingGeos = {};
+function teamRingGeo(teamHex) {
+  if (_teamRingGeos[teamHex]) return _teamRingGeos[teamHex];
+  var team = new THREE.Color(teamHex), navy = new THREE.Color(0x14304a);
+  function ringPart(inner, outer, r, g, b, a) {
+    var geo = new THREE.RingGeometry(inner, outer, 20);
+    var n = geo.attributes.position.count, carr = new Float32Array(n * 4);
+    for (var i = 0; i < n; i++) {
+      carr[i * 4] = r; carr[i * 4 + 1] = g; carr[i * 4 + 2] = b; carr[i * 4 + 3] = a;
+    }
+    geo.setAttribute("color", new THREE.BufferAttribute(carr, 4));
+    return geo;
+  }
+  var geo = THREE.BufferGeometryUtils.mergeGeometries([
+    ringPart(0.42, 0.6, 1, 1, 1, 1),
+    ringPart(0.6, 0.67,
+      navy.r / Math.max(team.r, 0.01), navy.g / Math.max(team.g, 0.01),
+      navy.b / Math.max(team.b, 0.01), 0.6)
+  ], false);
+  _teamRingGeos[teamHex] = geo;
+  return geo;
+}
 function buildStickman(colorHex, weapon, team) {
   var teamHex = TEAM_COLOR[team];
   var darkHex = new THREE.Color(colorHex).multiplyScalar(0.6).getHex();
@@ -6835,7 +6875,7 @@ function buildStickman(colorHex, weapon, team) {
     [new THREE.SphereGeometry(0.09, 8, 6), 0xffd94d, -0.34, 0.8, 0.18],
     [new THREE.SphereGeometry(0.09, 8, 6), 0xffd94d, 0.34, 0.8, 0.18]
   ], bodyMat);
-  hips.add(torso);
+  hips.add(freezeLocal(torso));
   /* cape: tapered, scalloped hem, team-to-dark vertex gradient, one draw */
   var capeGeo = new THREE.PlaneGeometry(0.78, 1.12, 4, 5);
   var cpos = capeGeo.attributes.position, ccol = [];
@@ -6884,7 +6924,7 @@ function buildStickman(colorHex, weapon, team) {
     [new THREE.BoxGeometry(0.11, 0.46, 0.045), teamHex, 0.42, -0.14, -0.26, 0.15, 0, 0.38],
     [new THREE.BoxGeometry(0.1, 0.38, 0.045), darkHex, 0.3, -0.18, -0.3, 0.2, 0, 0.12]
   ], bodyMat);
-  headG.add(head);
+  headG.add(freezeLocal(head));
 
   // arms: shoulder pivot (pauldron + capsule upper arm) + forearm pivot (bracer + glove)
   function makeArm(side) {
@@ -6895,7 +6935,7 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.CapsuleGeometry(0.095, 0.3, 3, 8), colorHex, 0, -0.24, 0],
       [new THREE.SphereGeometry(0.105, 9, 7), skinHex, 0, -0.46, 0]
     ], bodyMat);
-    sh.add(upper);   // arms/shins skip shadow pass: same read, fewer draws
+    sh.add(freezeLocal(upper));
     var fore = new THREE.Group(); fore.position.y = -0.46; sh.add(fore);
     var foreMesh = mergedMesh([
       [new THREE.CapsuleGeometry(0.082, 0.27, 3, 8), skinHex, 0, -0.2, 0],
@@ -6903,7 +6943,7 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.TorusGeometry(0.105, 0.032, 6, 12), 0xffd94d, 0, -0.4, 0, Math.PI / 2, 0, 0],
       [new THREE.SphereGeometry(0.105, 9, 7), 0x5a3a20, 0, -0.46, 0, 0, 0, 0, 0.92, 1.1, 0.92]
     ], bodyMat);
-    fore.add(foreMesh);   // arms/shins skip shadow pass: same read, fewer draws
+    fore.add(freezeLocal(foreMesh));
     var hand = new THREE.Group(); hand.position.y = -0.46; fore.add(hand);
     return { sh: sh, upper: sh, fore: fore, hand: hand };
   }
@@ -6916,7 +6956,7 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.SphereGeometry(0.12, 9, 7), darkHex, 0, -0.5, 0],
       [new THREE.SphereGeometry(0.1, 9, 7), lightHex, 0, -0.5, 0.07, 0, 0, 0, 1, 1, 0.6]
     ], bodyMat);
-    hip.add(thigh);
+    hip.add(freezeLocal(thigh));
     var shin = new THREE.Group(); shin.position.y = -0.5; hip.add(shin);
     var shinMesh = mergedMesh([
       [new THREE.CapsuleGeometry(0.092, 0.3, 3, 8), colorHex, 0, -0.22, 0],
@@ -6925,7 +6965,7 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.BoxGeometry(0.18, 0.05, 0.38), 0x22242e, 0, -0.56, 0.09],
       [new THREE.BoxGeometry(0.17, 0.06, 0.1), 0xffd94d, 0, -0.44, 0.2]
     ], bodyMat);
-    shin.add(shinMesh);   // arms/shins skip shadow pass: same read, fewer draws
+    shin.add(freezeLocal(shinMesh));
     return { hip: hip, thigh: hip, shin: shin };
   }
   var legL = makeLeg(-1), legR = makeLeg(1);
@@ -6946,7 +6986,7 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.BoxGeometry(0.035, 1.2, 0.042), 0xaec6dd, 0, 0.84, 0],
       [new THREE.ConeGeometry(0.072, 0.26, 4), 0xdfe9f5, 0, 1.62, 0, 0, Math.PI / 4, 0]
     ], wpnMat);
-    wpn.add(sword);
+    wpn.add(freezeLocal(sword));
     wpn.rotation.x = Math.PI / 2.4;
   } else if (weapon === "staff") {
     var rod = mergedMesh([
@@ -6958,7 +6998,7 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.ConeGeometry(0.07, 0.34, 6), 0xe8b73a, 0.16, 1.42, 0, 0, 0, -0.55],
       [new THREE.SphereGeometry(0.06, 7, 6), 0xe8b73a, 0, -0.55, 0]
     ], wpnMat);
-    wpn.add(rod);
+    wpn.add(freezeLocal(rod));
     var gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.25, 0),
       new THREE.MeshLambertMaterial({ color: 0xff8a3a, emissive: 0xaa4400, flatShading: true }));
     gem.position.y = 1.58; wpn.add(gem);
@@ -6975,25 +7015,26 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.ConeGeometry(0.05, 0.16, 6), 0xdfe9f5, 0.48, 0, 0, 0, 0, -Math.PI / 2],
       [new THREE.BoxGeometry(0.16, 0.12, 0.02), teamHex, -0.48, 0, 0]
     ], wpnMat);
-    wpn.add(bow);
+    wpn.add(freezeLocal(bow));
     wpn.rotation.x = Math.PI / 2; wpn.rotation.y = 0.3;
   }
-  // team ring under feet: solid core ring + dark outline ring (bright-ground readable)
-  var ring = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.6, 20),
-    new THREE.MeshBasicMaterial({ color: teamHex, transparent: true, opacity: 0.92, side: THREE.DoubleSide, depthWrite: false }));
-  ring.rotation.x = -Math.PI / 2; ring.position.y = 0.045; root.add(ring);
-  var ringEdge = new THREE.Mesh(new THREE.RingGeometry(0.6, 0.67, 20),
-    new THREE.MeshBasicMaterial({ color: 0x14304a, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }));
-  ringEdge.rotation.x = -Math.PI / 2; ringEdge.position.y = 0.04; root.add(ringEdge);
+  /* team ring under feet: solid core + dark outline merged into ONE draw
+     via 4-component vertex colours (inner white x team colour, outer
+     navy/team x team colour = navy, alpha 0.6 of the pulsing opacity) */
+  var ring = new THREE.Mesh(teamRingGeo(teamHex),
+    new THREE.MeshBasicMaterial({ color: teamHex, vertexColors: true, transparent: true,
+      opacity: 0.92, side: THREE.DoubleSide, depthWrite: false }));
+  ring.rotation.x = -Math.PI / 2; ring.position.y = 0.045;
+  root.add(freezeLocal(ring));
   fakeShadow(root, 0.18, 0.14, 0.62);
   // shield bubble (hidden): shell + equator rim, both only drawn while up
-  var bubble = new THREE.Mesh(new THREE.SphereGeometry(1.28, 14, 10),
+  var bubble = new THREE.Mesh(new THREE.SphereGeometry(1.28, 12, 8),
     new THREE.MeshBasicMaterial({ color: 0x7cc7ff, transparent: true, opacity: 0.2, depthWrite: false }));
   bubble.position.y = 1.28; bubble.visible = false; root.add(bubble);
-  var bubbleRim = new THREE.Mesh(new THREE.TorusGeometry(1.28, 0.035, 6, 28),
+  var bubbleRim = new THREE.Mesh(new THREE.TorusGeometry(1.28, 0.035, 6, 24),
     new THREE.MeshBasicMaterial({ color: 0xbfe6ff, transparent: true, opacity: 0.75, depthWrite: false }));
   bubbleRim.rotation.x = Math.PI / 2.4;
-  bubble.add(bubbleRim);
+  bubble.add(freezeLocal(bubbleRim));
 
   return { root: root, tilt: tilt, hips: hips, headG: headG, armL: armL, armR: armR,
            legL: legL, legR: legR, cape: cape, wpn: wpn, ring: ring, bubble: bubble,
@@ -8014,8 +8055,9 @@ function elementFxOf(skOrId) {
   var id = typeof skOrId === "string" ? skOrId : (skOrId && skOrId.element) || "none";
   return ELEMENT_FX[id] || ELEMENT_FX.none;
 }
+var _scratchColor = new THREE.Color(), _whiteColor = new THREE.Color(0xffffff);
 function darkOf(color, f) {
-  return new THREE.Color(color).multiplyScalar(f == null ? 0.45 : f).getHex();
+  return _scratchColor.setHex(color).multiplyScalar(f == null ? 0.45 : f).getHex();
 }
 function ringFx(e) {
   var p = e.t / e.dur, r = 0.3 + e.a * (1 - Math.pow(1 - p, 2));
@@ -8032,6 +8074,12 @@ function slashFx(e) {
 function beamFx(e) {
   var p = e.t / e.dur;
   e.mesh.material.opacity = (e.a || 0.9) * (p < 0.18 ? p / 0.18 : 1 - (p - 0.18) / 0.82);
+}
+/* Upload only the live slice of a particle buffer: a 1-particle trail
+   used to re-upload all 48 slots of position+colour every frame. */
+function uploadSlice(attr, count3) {
+  if (attr.addUpdateRange) attr.addUpdateRange(0, count3);
+  attr.needsUpdate = true;
 }
 function particleFx(e, dt) {
   var sys = e.sys, arr = sys.pos, vel = sys.vel, col = sys.col;
@@ -8059,20 +8107,25 @@ function particleFx(e, dt) {
       arr[j3 + 2] += rand(-sys.jitter, sys.jitter) * dt * 6;
     }
     if (arr[j3 + 1] < 0.08) { arr[j3 + 1] = 0.08; vel[j3 + 1] *= -0.35; }
-    if (col && sys.pal) {
-      /* temperature/age gradient: bright core -> element colour -> dark edge,
-         phase-offset per particle so the burst never looks uniform */
-      var pp = clamp(lifeP * 1.25 - seed * 0.25, 0, 1);
+  }
+  /* temperature/age gradient in 24 steps: at 120fps the colour buffer
+     uploads about half as often, with no visible banding on soft dots */
+  var colStep = Math.floor(lifeP * 24);
+  if (col && colStep !== sys._colStep) {
+    sys._colStep = colStep;
+    for (var cj = 0; cj < sys.count; cj++) {
+      var cj3 = cj * 3, cseed = sys.seed[cj];
+      var pp = clamp(lifeP * 1.25 - cseed * 0.25, 0, 1);
       var c0 = pp < 0.45 ? sys.pal[0] : sys.pal[1];
       var c1 = pp < 0.45 ? sys.pal[1] : sys.pal[2];
       var tt = pp < 0.45 ? pp / 0.45 : (pp - 0.45) / 0.55;
-      col[j3] = c0.r + (c1.r - c0.r) * tt;
-      col[j3 + 1] = c0.g + (c1.g - c0.g) * tt;
-      col[j3 + 2] = c0.b + (c1.b - c0.b) * tt;
+      col[cj3] = c0.r + (c1.r - c0.r) * tt;
+      col[cj3 + 1] = c0.g + (c1.g - c0.g) * tt;
+      col[cj3 + 2] = c0.b + (c1.b - c0.b) * tt;
     }
+    uploadSlice(sys.pts.geometry.attributes.color, sys.count * 3);
   }
-  sys.pts.geometry.attributes.position.needsUpdate = true;
-  if (col && sys.pts.geometry.attributes.color) sys.pts.geometry.attributes.color.needsUpdate = true;
+  uploadSlice(sys.pts.geometry.attributes.position, sys.count * 3);
   sys.pts.material.opacity = sys.baseOpacity * (lifeP < 0.15 ? lifeP / 0.15 : 1 - Math.pow((lifeP - 0.15) / 0.85, 1.6));
   if (e.t >= e.dur) sys.active = false;
 }
@@ -8104,9 +8157,10 @@ function fxMesh(kind) {
     var mglow = new THREE.Sprite(new THREE.SpriteMaterial({ map: softDot(), color: 0xffffff,
       transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending }));
     mglow.scale.set(1.9, 1.9, 1); mm.add(mglow);
+    mglow.matrixAutoUpdate = false; mglow.updateMatrix();
     mm.userData.glowMat = mglow.material;
     mm.userData.glowSprite = mglow;
-    mglow.visible = glowEnabled();
+    mglow.visible = glowEnabled() && !_fxShed;
     _glowSprites.push(mglow);
     return mm;
   }
@@ -8172,8 +8226,12 @@ function particleSystem() {
   var geo = new THREE.BufferGeometry();
   var posArr = new Float32Array(P_MAX * 3);
   var colArr = new Float32Array(P_MAX * 3);
-  geo.setAttribute("position", new THREE.BufferAttribute(posArr, 3));
-  geo.setAttribute("color", new THREE.BufferAttribute(colArr, 3));
+  var posAttr = new THREE.BufferAttribute(posArr, 3);
+  var colAttr = new THREE.BufferAttribute(colArr, 3);
+  posAttr.setUsage(THREE.DynamicDrawUsage);
+  colAttr.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute("position", posAttr);
+  geo.setAttribute("color", colAttr);
   var pts = new THREE.Points(geo, new THREE.PointsMaterial({
     size: 0.42, map: softDot(), transparent: true, vertexColors: true,
     depthWrite: false, blending: THREE.NormalBlending }));
@@ -8181,7 +8239,8 @@ function particleSystem() {
   var sys = { pts: pts, pos: posArr, col: colArr, vel: new Float32Array(P_MAX * 3),
     seed: new Float32Array(P_MAX), count: 0, active: false,
     grav: 9.5, rise: 0, sway: 0, swirl: 0, pull: 0, jitter: 0, drag: 1,
-    cx: 0, cz: 0, pal: null, baseOpacity: 1 };
+    cx: 0, cz: 0, pal: [new THREE.Color(), new THREE.Color(), new THREE.Color()],
+    _colStep: -1, baseOpacity: 1 };
   _pPool.push(sys);
   return sys;
 }
@@ -8205,12 +8264,10 @@ function spawnParticles(x, y, z, color, count, speed, up, size, life, opts) {
   sys.pull = opts.pull != null ? opts.pull : efx ? efx.pull : 0;
   sys.jitter = opts.jitter != null ? opts.jitter : efx ? efx.jitter : 0;
   sys.drag = opts.drag != null ? opts.drag : efx ? efx.drag : 1;
-  var base = new THREE.Color(color);
-  sys.pal = [
-    base.clone().lerp(new THREE.Color(0xffffff), 0.78),
-    base.clone(),
-    base.clone().multiplyScalar(0.42)
-  ];
+  sys.pal[1].setHex(color);
+  sys.pal[0].copy(sys.pal[1]).lerp(_whiteColor, 0.78);
+  sys.pal[2].copy(sys.pal[1]).multiplyScalar(0.42);
+  sys._colStep = -1;
   var dirA = opts.dirX != null ? Math.atan2(opts.dirX, opts.dirZ) : null;
   var cone = opts.cone != null ? opts.cone : Math.PI * 2;
   for (var i = 0; i < count; i++) {
@@ -8227,8 +8284,8 @@ function spawnParticles(x, y, z, color, count, speed, up, size, life, opts) {
     sys.col[i * 3] = sys.pal[0].r; sys.col[i * 3 + 1] = sys.pal[0].g; sys.col[i * 3 + 2] = sys.pal[0].b;
   }
   sys.pts.geometry.setDrawRange(0, count);
-  sys.pts.geometry.attributes.position.needsUpdate = true;
-  sys.pts.geometry.attributes.color.needsUpdate = true;
+  uploadSlice(sys.pts.geometry.attributes.position, count * 3);
+  uploadSlice(sys.pts.geometry.attributes.color, count * 3);
   var blend = opts.blend || (efx ? efx.blend : "normal");
   sys.pts.material.blending = blend === "add" ? THREE.AdditiveBlending : THREE.NormalBlending;
   sys.baseOpacity = blend === "add" ? 0.88 : 0.96;
@@ -8238,6 +8295,7 @@ function spawnParticles(x, y, z, color, count, speed, up, size, life, opts) {
   var dur = (life || 0.65) * (efx ? efx.lifeMul : 1);
   if (qualityIdx === 0) dur *= 0.75;             // shorter residue on 流畅
   if (targetFps >= 120) dur *= 0.75;
+  if (_fxShed) dur *= 0.8;                       // and shorter still while shedding
   addEffect(sys.pts, dur, particleFx, "particles").sys = sys;
 }
 function spawnElementParticles(x, y, z, sk, count, speed, up, size, life, opts) {
@@ -8401,9 +8459,28 @@ function layoutTelegraph(tg, shape, x, z, angle, radius, progress, color, sizeMu
   tg.group.visible = true;
   return tg;
 }
+/* Per-frame telegraph update touches only the progress layer: edge and
+   fill are laid out once at spawn (full relayout + a fresh Color every
+   frame was pure waste). Geometry/opacity match layoutTelegraph. */
+function updateTelegraphProgress(tg, p) {
+  if (tg.shape === "fan") {
+    var fs = tg.radius * 1.25 * p;
+    tg.prog.scale.set(fs, fs, 1);
+  } else if (tg.shape === "line") {
+    tg.prog.scale.set(1.7 + tg.sizeMul, tg.radius * 2.2 * p, 1);
+    var off = tg.radius * 1.1 * p;
+    tg.prog.position.set(Math.sin(tg.angle) * off, 0, Math.cos(tg.angle) * off);
+  } else if (tg.shape === "ring") {
+    var rs = tg.radius * (0.55 + 0.45 * p);
+    tg.prog.scale.set(rs, rs, 1);
+  } else {
+    var cs = tg.radius * p;
+    tg.prog.scale.set(cs, cs, 1);
+  }
+}
 function telegraphFx(e) {
   var p = clamp(e.t / e.dur, 0, 1);
-  layoutTelegraph(e.tg, e.tg.shape, e.tg.x, e.tg.z, e.tg.angle, e.tg.radius, p, e.tg.color, e.tg.sizeMul);
+  updateTelegraphProgress(e.tg, clamp(p, 0.02, 1));
   if (p > 0.82) {   // final blink: impact is imminent
     var blink = Math.sin(frameT * 34) > 0 ? 1 : 0.45;
     e.tg.prog.material.opacity = 0.42 * blink + 0.2;
@@ -8425,6 +8502,7 @@ function shapeImpactFx(e) {
 }
 /* ---- unified hit / cast / residue layering ---- */
 function spawnResidue(x, z, element, color, tier) {
+  if (_fxShed && tier < 2) return;   // residue is the first thing cut when frames slip
   var efx = elementFxOf(element);
   if (element === "fire") {
     /* smoke outlives flame ~2x: dark, rising, normal blending */
@@ -8511,7 +8589,7 @@ function spawnBeam(x1, z1, x2, z2, color, width, dur, element) {
   outer.renderOrder = 7;
   addEffect(outer, dur || 0.2, beamFx, "beam", 0.34);
   var core = fxMesh("beam");
-  core.material.color.setHex(new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.72).getHex());
+  core.material.color.setHex(_scratchColor.setHex(color).lerp(_whiteColor, 0.72).getHex());
   core.material.opacity = 0.96; core.material.blending = THREE.NormalBlending;
   core.position.copy(outer.position);
   core.rotation.copy(outer.rotation);
@@ -8783,6 +8861,7 @@ function aoeDamage(u, x, z, radius, dmg, sk, color, angle) {
       dealDamage(u, e, dmg, opts);
   }
 }
+var _trailOpts = { element: "none" };   // reused: spawnParticles only reads opts
 /* pooled projectiles */
 var _projPool = { ball: [], arrow: [] }, _projObjPool = [];
 function releaseProjectile(p) {
@@ -8802,24 +8881,25 @@ function makeProjMesh(kind, color) {
       [new THREE.BoxGeometry(0.2, 0.02, 0.24), color, 0.08, 0, -0.42]
     ], new THREE.MeshBasicMaterial({ vertexColors: true }));
   } else {
-    mesh = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 9),
+    mesh = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 7),
       new THREE.MeshBasicMaterial({ color: color }));
     /* dark outline shell: the solid core stays readable on bright grass,
        the capped glow sprite is only a secondary halo */
-    var shell = new THREE.Mesh(new THREE.SphereGeometry(0.345, 12, 9),
+    var shell = new THREE.Mesh(new THREE.SphereGeometry(0.345, 10, 7),
       new THREE.MeshBasicMaterial({ color: 0x1c2a3a, transparent: true, opacity: 0.5,
         side: THREE.BackSide, depthWrite: false }));
     mesh.add(shell);
     mesh.userData.shellMat = shell.material;
-    var coreDot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 9, 7),
+    var coreDot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6),
       new THREE.MeshBasicMaterial({ color: 0xffffff }));
     coreDot.position.set(0, 0.05, 0.14);
     mesh.add(coreDot);
     var glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: softDot(), color: color, transparent: true, opacity: 0.45, depthWrite: false, blending: THREE.AdditiveBlending }));
     glow.scale.set(1.35, 1.35, 1); mesh.add(glow);
+    [shell, coreDot, glow].forEach(function (o) { o.matrixAutoUpdate = false; o.updateMatrix(); });
     mesh.userData.glowMat = glow.material;
     mesh.userData.glowSprite = glow;
-    glow.visible = glowEnabled();
+    glow.visible = glowEnabled() && !_fxShed;
     _glowSprites.push(glow);
   }
   return mesh;
@@ -9880,8 +9960,9 @@ function updateProjectiles(dt) {
       p.trailT = p.trail === "comet" ? base * 0.55 : base;
       var tSize = p.trail === "comet" ? 0.95 : p.trail === "ribbon" ? 0.72 : 0.5;
       var tLife = p.trail === "ribbon" ? 0.65 : p.trail === "comet" ? 0.5 : 0.3;
+      _trailOpts.element = p.element || "none";
       spawnParticles(p.x, p.y || 1.45, p.z, p.color, 1, 0.25, 0.25, tSize * p.sizeMul, tLife,
-        { element: p.element || "none" });
+        _trailOpts);
       if (p.ground) spawnDisc(p.x, p.z, p.color, 1.15 * p.sizeMul, 0.5, 0.3);
     }
     var dead = p.life <= 0 || Math.abs(p.x) > ARENA_RX + 2 || Math.abs(p.z) > ARENA_RZ + 2;
@@ -10395,6 +10476,7 @@ function setupSkillButtons() {
   var els = skillBtnEls();
   els.forEach(function (btn, i) {
     cacheBtnParts(btn);
+    btn.classList.remove("cooling"); btn._cooling = false; btn._lastPct = -1;
     var sk = G.player.skills[i];
     btn._ico.textContent = sk.icon;
     btn._nm.textContent = sk.name;
@@ -10424,14 +10506,14 @@ function updateSkillButtons() {
     if (!sk) continue;
     var cd = p.skillCds[i];
     if (cd > 0 && G.mode !== "preview") {
-      if (!btn.classList.contains("cooling")) btn.classList.add("cooling");
+      if (!btn._cooling) { btn._cooling = true; btn.classList.add("cooling"); }
       var pct = Math.round(cd / sk.cd * 50) * 2;   // 2% steps: fewer style recalcs
       if (btn._lastPct !== pct) {
         btn._lastPct = pct;
         btn._mask.style.background = "conic-gradient(rgba(0,0,0,.68) " + pct + "%, transparent " + pct + "%)";
       }
       setText(btn._num, cd >= 1 ? String(Math.ceil(cd)) : cd.toFixed(1));
-    } else if (btn.classList.contains("cooling")) { btn.classList.remove("cooling"); btn._lastPct = -1; }
+    } else if (btn._cooling) { btn._cooling = false; btn.classList.remove("cooling"); btn._lastPct = -1; }
     setClass(btn, "noMp", p.mp < sk.mp && G.mode !== "preview");
     setClass(btn, "locked", !!sk.isUlt && p.level < 4 && G.mode !== "preview");
     var condOk = condMet(p, sk);
@@ -10446,14 +10528,14 @@ function updateSkillButtons() {
   }
   var heal = _healBtn || (_healBtn = cacheBtnParts(document.getElementById("btnHeal")));
   if (p.healCd > 0) {
-    if (!heal.classList.contains("cooling")) heal.classList.add("cooling");
+    if (!heal._cooling) { heal._cooling = true; heal.classList.add("cooling"); }
     var hpct = Math.round(p.healCd / 30 * 50) * 2;
     if (heal._lastPct !== hpct) {
       heal._lastPct = hpct;
       heal._mask.style.background = "conic-gradient(rgba(0,0,0,.68) " + hpct + "%, transparent " + hpct + "%)";
     }
     setText(heal._num, String(Math.ceil(p.healCd)));
-  } else if (heal.classList.contains("cooling")) { heal.classList.remove("cooling"); heal._lastPct = -1; }
+  } else if (heal._cooling) { heal._cooling = false; heal.classList.remove("cooling"); heal._lastPct = -1; }
 }
 var _hudEls = null;
 function hudEls() {
@@ -10487,7 +10569,7 @@ function updateHud() {
     setText(el.respawnText, Math.ceil(p.respawnT) + " 秒后复活");
   }
 }
-var minimapT = 0, _minimapBg = null, _minimapCtx = null;
+var minimapT = 0, _minimapBg = null, _minimapCtx = null, _minimapKey = "";
 function minimapBackground(W, H) {
   if (_minimapBg) return _minimapBg;
   var c = document.createElement("canvas"); c.width = W * 1.5; c.height = H * 1.5;
@@ -10522,6 +10604,15 @@ function minimapBackground(W, H) {
 function drawMinimap(dt) {
   minimapT -= dt; if (minimapT > 0) return;
   minimapT = 0.15;
+  if (!G.buffActive) {
+    var mk = "";
+    for (var mi = 0; mi < G.units.length; mi++) {
+      var mu = G.units[mi];
+      mk += mu.dead ? "x;" : Math.round(mu.x * 2) + "," + Math.round(mu.z * 2) + ";";
+    }
+    if (mk === _minimapKey && _minimapCtx) return;
+    _minimapKey = mk;
+  } else _minimapKey = "";
   if (!_minimapCtx) _minimapCtx = document.getElementById("minimap").getContext("2d");
   var g = _minimapCtx, W = 256, H = 128, midX = W / 2, midY = H / 2;
   var scale = (W / 2 - 6) / (ARENA_RX + 2);
@@ -11757,7 +11848,7 @@ function perfStats() {
     drawCalls: renderer ? renderer.info.render.calls : 0,
     triangles: renderer ? renderer.info.render.triangles : 0,
     drawBudget: targetFps >= 120 ? DRAW_BUDGET_120 : DRAW_BUDGET,
-    fxActive: G.effects.length, fxBudget: fxBudget(),
+    fxActive: G.effects.length, fxBudget: fxBudget(), fxShed: _fxShed,
     antialias: rendererAA,
     dpr: Math.round((window.devicePixelRatio || 1) * 100) / 100,
     prCeiling: Math.round(prCeiling() * 100) / 100,
@@ -11813,7 +11904,7 @@ function updateDiag(dt) {
       "（档位 " + st.prFloor.toFixed(2) + "–" + st.prCeiling.toFixed(2) +
       " · 屏DPR " + st.dpr.toFixed(2) + "）· 抗锯齿MSAA " + (st.antialias ? "开" : "关") + "\n" +
     "画质 " + st.quality + " · 地面纹理 " + st.groundTex + " · 各向异性 " + st.anisotropy +
-      " · 特效 " + st.fxActive + " / " + st.fxBudget +
+      " · 特效 " + st.fxActive + " / " + st.fxBudget + (st.fxShed ? "（降载中）" : "") +
       " · 弹道 " + st.projectiles + " · 对象 " + st.drawObjects + "\n" +
     "填充 " + st.fillMPix.toFixed(2) + " MPix · 几何 " + st.geometries +
       " · 纹理 " + st.textures + " · 程序 " + st.programs +
