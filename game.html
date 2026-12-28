@@ -411,7 +411,14 @@
         <button class="fpsPick" data-fps="90">90</button>
         <button class="fpsPick" data-fps="120">120</button>
       </div>
-      <p class="fpsNote">90 / 120 需要屏幕本身支持高刷新率；60Hz 屏幕选再高也最高 60 帧。画质分辨率：流畅像素比 1.0–1.5、均衡 1.5–2.25（抗锯齿开）、高清 1.75–3.0 向屏幕原生靠拢（抗锯齿+真阴影开）；帧率有余量自动升分辨率，持续掉帧阶梯回落但不低于各档下限。实际分辨率可在性能诊断里核对。</p>
+      <p class="fpsNote">90 / 120 需要屏幕本身支持高刷新率；60Hz 屏幕选再高也最高 60 帧。画质分辨率：流畅像素比 1.0–1.35、均衡 1.35–1.75、高清 1.5–2.0（均衡/高清抗锯齿开）；阴影全关，只留脚下假影（可关）。掉帧时快速降分辨率保帧率，帧率长期有余量才慢慢升清晰度。实际分辨率可在性能诊断里核对。</p>
+    </div>
+    <div class="camRow">
+      <div class="lab"><span>脚下假影</span><b id="shadowVal">开</b></div>
+      <div class="fpsSeg" role="group" aria-label="脚下假影">
+        <button class="fpsPick shadowPick" data-shadow="0">关</button>
+        <button class="fpsPick shadowPick sel" data-shadow="1">开</button>
+      </div>
     </div>
     <div class="camRow">
       <div class="lab"><span>性能诊断</span><b id="diagVal">关</b></div>
@@ -466,7 +473,7 @@
       <button class="diffBtn qualityPick" data-q="0">流畅</button>
       <button class="diffBtn qualityPick" data-q="1">均衡</button>
       <button class="diffBtn qualityPick" data-q="2">高清</button>
-      <span style="font-size:12px;font-weight:700;text-shadow:0 2px 5px rgba(0,20,50,.8);">高清=原生分辨率+抗锯齿，卡顿选「流畅」</span>
+      <span style="font-size:12px;font-weight:700;text-shadow:0 2px 5px rgba(0,20,50,.8);">高清=更高分辨率+抗锯齿，阴影全关保帧率，卡顿选「流畅」</span>
     </div>
     <div style="display:flex;gap:8px;justify-content:center;margin:6px 0 2px;align-items:center;flex-wrap:wrap;">
       <span style="font-weight:800;text-shadow:0 2px 5px rgba(0,20,50,.8);">帧率</span>
@@ -476,6 +483,9 @@
       <span style="font-size:12px;font-weight:700;text-shadow:0 2px 5px rgba(0,20,50,.8);">90/120 需高刷屏</span>
     </div>
     <div style="display:flex;gap:8px;justify-content:center;margin:6px 0 2px;align-items:center;flex-wrap:wrap;">
+      <span style="font-weight:800;text-shadow:0 2px 5px rgba(0,20,50,.8);">脚下假影</span>
+      <button class="diffBtn shadowPick" data-shadow="0">关</button>
+      <button class="diffBtn shadowPick sel" data-shadow="1">开</button>
       <span style="font-weight:800;text-shadow:0 2px 5px rgba(0,20,50,.8);">性能诊断</span>
       <button class="diffBtn diagPick sel" data-diag="0">关</button>
       <button class="diffBtn diagPick" data-diag="1">开</button>
@@ -531,6 +541,9 @@
         <button class="diffBtn fpsPick" data-fps="120">120</button>
       </div>
       <div style="margin-bottom:12px;display:flex;gap:8px;justify-content:center;align-items:center;flex-wrap:wrap;">
+        <span style="font-weight:800;text-shadow:0 2px 5px rgba(0,20,50,.8);">脚下假影</span>
+        <button class="diffBtn shadowPick" data-shadow="0">关</button>
+        <button class="diffBtn shadowPick sel" data-shadow="1">开</button>
         <span style="font-weight:800;text-shadow:0 2px 5px rgba(0,20,50,.8);">性能诊断</span>
         <button class="diffBtn diagPick sel" data-diag="0">关</button>
         <button class="diffBtn diagPick" data-diag="1">开</button>
@@ -5407,7 +5420,7 @@ function angleLerp(a, b, t) {
    a bad save must never block boot. Legacy keys (zhaPiFps / zhaPiCam from
    before the unified save) are migrated on first read and removed on the
    next write, so a reset can never resurrect them. */
-var GAME_VERSION = "1.11.1";   // 云端更新比对用；发新版时同步改这里和 APK versionName
+var GAME_VERSION = "1.11.2";   // 云端更新比对用；发新版时同步改这里和 APK versionName
 var SAVE_KEY = "oneVsOneSaveV1", SAVE_VERSION = 2;   // v2: skill freedom fields + sets/history; v1 saves migrate
 var LEGACY_SAVE_KEYS = ["zhaPiFps", "zhaPiCam"];
 var suppressSave = 0;
@@ -5442,7 +5455,7 @@ function persistState() {
       skillSets: Array.isArray(G.skillSets) ? G.skillSets : [],
       skillHistory: Array.isArray(G.skillHistory) ? G.skillHistory : [],
       activeSet: G.activeSet || "",
-      qualityIdx: qualityIdx, fps: targetFps, diag: !!diagOn,
+      qualityIdx: qualityIdx, fps: targetFps, diag: !!diagOn, contactShadow: !!contactShadowOn,
       shake: shakeLevel, hitStop: !!hitStopOn,
       cam: { dist: camSet.dist, pitch: camSet.pitch, fov: camSet.fov },
       muted: !!muted
@@ -5666,20 +5679,24 @@ function setHitStop(on) {
 }
 
 /* ================= quality tiers + landscape layout =================
-   1.11.1 clarity fix: the old build capped pixel ratio at 1.25 and killed
-   MSAA/shadows/glow whenever 120fps was selected, so 高清+120 rendered at
-   ~1/5 of the phone's native pixels and looked blurry despite the label.
-   Now each tier owns a pixel-ratio RANGE (floor..ceiling, ceiling toward
-   devicePixelRatio) and an adaptive controller walks inside it: sustained
-   headroom steps resolution up, sustained frame slips step it down, with
-   hysteresis + an up-lock after every down-step so it cannot oscillate.
-   The floor keeps a weak/overheating phone from blurring into mush.
-   Budgets: drawCalls <= 80, triangles <= 70k (shadow pass included);
-   fill rate is the real limiter and adaptive pixel ratio guards it. */
+   1.11.2 rebalance (user: 1.11.1 高清 felt laggy, frame rate would not
+   hold; then 不开阴影): smoothness first, clarity second. Pixel-ratio
+   ranges tightened (高清 1.5-2.0 start 1.6, 均衡 1.35-1.75 start 1.5,
+   流畅 1.0-1.35 start 1.2) -- still clearly sharper than the old 1.25
+   cap that looked blurry, without the 3.0 fill-rate cliff. Real shadow
+   maps are OFF on every tier (no shadow pass at all); heroes keep one
+   soft contact blob each, toggleable in settings, scene objects cast
+   nothing. Clarity is carried by MSAA (均衡/高清), the 4096 ground
+   texture + anisotropy and the grass detail layer -- texture memory,
+   not fill rate. Glow sprites/pollen switch off at the 120fps cap.
+   Adaptive controller: down fast (sustained slips ~0.45s step down,
+   bigger step the worse the slip), up slow (6s of real headroom per
+   small step, 20s up-lock after any down-step) so it cannot oscillate.
+   Budgets: drawCalls <= 70 (64 at 120fps), triangles <= 60k. */
 var QUALITY_LEVELS = [
-  { label: "流畅", pr: 1.5,  prMin: 1.0,  shadow: 0,    particle: 0.45, decor: false, glow: false, aniso: 8,  tex: 1024 },
-  { label: "均衡", pr: 2.25, prMin: 1.5,  shadow: 0,    particle: 0.8,  decor: true,  glow: true,  aniso: 16, tex: 2048 },
-  { label: "高清", pr: 3,    prMin: 1.75, shadow: 2048, particle: 1,    decor: true,  glow: true,  aniso: 16, tex: 4096 }
+  { label: "流畅", pr: 1.35, prMin: 1.0,  prStart: 1.2, shadow: 0, particle: 0.4,  decor: false, glow: false, aniso: 8,  tex: 1024 },
+  { label: "均衡", pr: 1.75, prMin: 1.35, prStart: 1.5, shadow: 0, particle: 0.7,  decor: true,  glow: true,  aniso: 16, tex: 2048 },
+  { label: "高清", pr: 2.0,  prMin: 1.5,  prStart: 1.6, shadow: 0, particle: 0.85, decor: true,  glow: true,  aniso: 16, tex: 4096 }
 ];
 /* MSAA is a WebGL context-creation attribute: it cannot be toggled live
    without recreating the renderer, so it is decided once at boot from the
@@ -5688,7 +5705,7 @@ var QUALITY_LEVELS = [
    setQuality() says so instead of silently leaving AA in the old state. */
 function aaWanted() { return qualityIdx >= 1; }
 var rendererAA = false;
-var DRAW_BUDGET = 80, DRAW_BUDGET_120 = 80, TRI_BUDGET = 70000;   // 高清真阴影pass重复计数投射者
+var DRAW_BUDGET = 70, DRAW_BUDGET_120 = 64, TRI_BUDGET = 60000;
 /* Default 均衡 (steady 60 + clear); a saved choice from 1.6 is respected. */
 var qualityIdx = savedState && savedState.qualityIdx !== undefined
   ? clamp(Math.round(+savedState.qualityIdx || 0), 0, QUALITY_LEVELS.length - 1) : 1;
@@ -5697,59 +5714,73 @@ var qualityIdx = savedState && savedState.qualityIdx !== undefined
 var FPS_OPTIONS = [60, 90, 120];
 var targetFps = (savedState && FPS_OPTIONS.indexOf(+savedState.fps) >= 0) ? +savedState.fps : 60;
 var diagOn = !!(savedState && savedState.diag);
+/* contact blob under heroes only (not shadow rendering); default on */
+var contactShadowOn = !(savedState && savedState.contactShadow === false);
 var refreshMs = 16.7;            // estimated display vsync interval (min rAF delta)
 var currentFps = 0, logicMsEma = 0, renderMsEma = 0;
 var lowFpsT = 0, lowFpsWarned = false;
 var groundTex = null, groundMesh = null, _glowSprites = [];
-/* adaptive resolution state: dynPr starts at the tier ceiling (sharp
-   immediately; the user's phone held 121fps with huge headroom) and only
-   walks down on sustained slips. frameMsEma is the rendered-frame
-   interval EMA -- vsync-quantised, so a healthy 120Hz frame reads 8.3ms
-   and a slipped one 16.7ms; thresholds sit between those steps. */
+/* adaptive resolution state: dynPr starts mid-range (prStart), never at
+   the ceiling. frameMsEma is the rendered-frame interval EMA -- vsync-
+   quantised, so a healthy 120Hz frame reads 8.3ms and a slipped one
+   16.7ms; thresholds sit between those steps. */
 var dynPr = null, frameMsEma = 0, _prGoodT = 0, _prBadT = 0, _prCoolT = 0, _prUpLockT = 0;
+function frameBudgetMs() {
+  return 1000 / Math.min(targetFps, 1000 / Math.max(6.5, refreshMs));
+}
 function prCeiling() { return Math.min(window.devicePixelRatio || 1, quality().pr); }
 function prFloor() { return Math.min(prCeiling(), Math.max(1, quality().prMin)); }
+function prStart() { return clamp(quality().prStart, prFloor(), prCeiling()); }
 function effectivePixelRatio() {
-  if (dynPr === null) dynPr = prCeiling();
+  if (dynPr === null) dynPr = prStart();
   return clamp(dynPr, prFloor(), prCeiling());
 }
 function resetAdaptivePr() {
-  dynPr = prCeiling(); frameMsEma = 0;
-  _prGoodT = 0; _prBadT = 0; _prCoolT = 0.8; _prUpLockT = 0;
+  dynPr = prStart(); frameMsEma = 0;
+  _prGoodT = 0; _prBadT = 0; _prCoolT = 0.5; _prUpLockT = 0;
 }
 function updateAdaptivePr(rawDt, actualMs) {
   if (!renderer || actualMs <= 0 || actualMs > 100) return;   // hitches/tab-switch don't vote
-  frameMsEma = frameMsEma ? frameMsEma * 0.92 + actualMs * 0.08 : actualMs;
+  frameMsEma = frameMsEma ? frameMsEma * 0.88 + actualMs * 0.12 : actualMs;
   if (_prCoolT > 0) { _prCoolT -= rawDt; return; }
   if (_prUpLockT > 0) _prUpLockT -= rawDt;
-  var interval = 1000 / Math.min(targetFps, 1000 / Math.max(6.5, refreshMs));
+  var interval = frameBudgetMs();   // 8.3ms at 120, 11.1 at 90, 16.7 at 60
   var cur = effectivePixelRatio();
-  if (frameMsEma > interval * 1.22) {           // sustained slips: step down
+  if (frameMsEma > interval * 1.15) {           // slips: step down fast
     _prGoodT = 0; _prBadT += rawDt;
-    if (_prBadT > 0.6 && cur > prFloor() + 0.01) {
-      dynPr = Math.max(prFloor(), cur * 0.85);
-      _prBadT = 0; _prCoolT = 1.0; _prUpLockT = 15;   // hysteresis: no bounce-back
+    if (_prBadT > 0.45 && cur > prFloor() + 0.01) {
+      var k = frameMsEma > interval * 1.7 ? 0.78
+            : frameMsEma > interval * 1.35 ? 0.84 : 0.9;
+      dynPr = Math.max(prFloor(), cur * k);
+      _prBadT = 0; _prCoolT = 0.7; _prUpLockT = 20;   // hysteresis: no bounce-back
       applyPixelRatio();
     }
-  } else if (frameMsEma < interval * 1.05) {    // real headroom: step up slowly
+  } else if (frameMsEma < interval * 1.03) {    // real headroom: step up slowly
     _prBadT = 0; _prGoodT += rawDt;
-    if (_prGoodT > 3 && _prUpLockT <= 0 && cur < prCeiling() - 0.01) {
-      dynPr = Math.min(prCeiling(), cur * 1.12 + 0.02);
-      _prGoodT = 0; _prCoolT = 1.0;
+    if (_prGoodT > 6 && _prUpLockT <= 0 && cur < prCeiling() - 0.01) {
+      dynPr = Math.min(prCeiling(), cur * 1.07 + 0.01);
+      _prGoodT = 0; _prCoolT = 2;
       applyPixelRatio();
     }
-  } else { _prGoodT = 0; _prBadT = 0; }
+  } else {                                      // hysteresis band: hold
+    _prBadT = 0; _prGoodT = Math.max(0, _prGoodT - rawDt * 0.5);
+  }
 }
-function shadowEnabled() { return quality().shadow > 0; }
-function glowEnabled() { return quality().glow; }
+/* 不开阴影: real shadow maps off on every tier, permanently. */
+function shadowEnabled() { return false; }
+function glowEnabled() { return quality().glow && targetFps < 120; }
+function fxShedK() {
+  /* frame time over budget: secondary particles thin out first */
+  return frameMsEma > frameBudgetMs() * 1.3 ? 0.55 : 1;
+}
 function particleMul() {
-  return quality().particle * (targetFps >= 120 ? 0.8 : targetFps >= 90 ? 0.9 : 1);
+  return quality().particle * (targetFps >= 120 ? 0.75 : targetFps >= 90 ? 0.85 : 1) * fxShedK();
 }
 /* Hard cap on simultaneous transparent effect draws. */
 function fxBudget() {
-  if (targetFps >= 120) return 12;
-  if (qualityIdx === 2) return 14;   // real shadows already spend draw calls
-  return targetFps >= 90 ? 16 : 20;
+  if (targetFps >= 120) return 10;
+  if (qualityIdx === 2) return 12;
+  return targetFps >= 90 ? 14 : 16;
 }
 function syncQualityTag() {
   var fq = document.getElementById("fpsQuality");
@@ -5780,6 +5811,19 @@ function syncDiagUi() {
 function setDiag(on) {
   diagOn = !!on;
   syncDiagUi();
+  persistState();
+}
+function syncShadowUi() {
+  document.querySelectorAll(".shadowPick").forEach(function (b) {
+    b.classList.toggle("sel", (+b.getAttribute("data-shadow") === 1) === contactShadowOn);
+  });
+  var v = document.getElementById("shadowVal");
+  if (v) v.textContent = contactShadowOn ? "开" : "关";
+}
+function setContactShadow(on) {
+  contactShadowOn = !!on;
+  fakeShadows.forEach(function (m) { m.visible = contactShadowOn; });
+  syncShadowUi();
   persistState();
 }
 function setTargetFps(v) {
@@ -5848,24 +5892,12 @@ function applyQuality() {
   renderer.setPixelRatio(effectivePixelRatio());
   var vs = viewSize();
   renderer.setSize(vs.w, vs.h);
-  var wantShadow = shadowEnabled();   // 高清真阴影全帧率开启；其余档软边假阴影
-  if (renderer.shadowMap.enabled !== wantShadow) {
-    renderer.shadowMap.enabled = wantShadow;
-    if (scene) scene.traverse(function (o) {
-      if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(function (m) { m.needsUpdate = true; });
-    });
-  }
-  if (sunLight) {
-    sunLight.castShadow = wantShadow;
-    if (wantShadow && sunLight.shadow.mapSize.x !== q.shadow) {
-      sunLight.shadow.mapSize.set(q.shadow, q.shadow);
-      if (sunLight.shadow.map) { sunLight.shadow.map.dispose(); sunLight.shadow.map = null; }
-    }
-  }
-  fakeShadows.forEach(function (m) { m.visible = !wantShadow; });
+  renderer.shadowMap.enabled = false;   // 不开阴影: no shadow pass, any tier
+  fakeShadows.forEach(function (m) { m.visible = contactShadowOn; });
   if (decorGroup) decorGroup.visible = q.decor;
-  var glow = glowEnabled();
+  var glow = glowEnabled();             // glow sprites + pollen off at 120fps
   for (var gi = 0; gi < _glowSprites.length; gi++) _glowSprites[gi].visible = glow;
+  if (pollenPts) pollenPts.visible = glow;
   if (groundTex && groundMesh && groundTex.image && groundTex.image.width !== q.tex) {
     var oldTex = groundTex;
     groundTex = groundTexture(q.tex);
@@ -5931,8 +5963,7 @@ function initThree() {
   renderer.setPixelRatio(effectivePixelRatio());
   var vs0 = viewSize();
   renderer.setSize(vs0.w, vs0.h);
-  renderer.shadowMap.enabled = shadowEnabled();
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.enabled = false;   // 不开阴影 (user, 1.11.2)
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
@@ -5948,13 +5979,8 @@ function initThree() {
   scene.add(hemi);
   var sun = new THREE.DirectionalLight(0xfff0d0, 2.45);
   sun.position.set(28, 44, 18);
-  sunLight = sun;
-  sun.castShadow = shadowEnabled();
-  sun.shadow.mapSize.set(Math.max(512, quality().shadow), Math.max(512, quality().shadow));
-  sun.shadow.camera.left = -27; sun.shadow.camera.right = 27;
-  sun.shadow.camera.top = 27; sun.shadow.camera.bottom = -27;
-  sun.shadow.camera.far = 130; sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.6;
-  scene.add(sun); scene.add(sun.target);   // shadow box follows the camera (frame loop)
+  sun.castShadow = false;
+  scene.add(sun);
 
   buildArena();
   window.addEventListener("resize", updateLayout);
@@ -6066,7 +6092,7 @@ function prewarmFx() {
     camera.lookAt(0, 1, 0);
     if (renderer.compile) renderer.compile(scene, camera);
     renderer.render(scene, camera);   // still behind the boot splash
-    renderer.render(scene, camera);   // second pass: shadow/depth variants too
+    renderer.render(scene, camera);   // second pass settles program cache
   } catch (e) { /* prewarm is best-effort; pools still work cold */ }
   // cleanup runs even if compile/render threw: held objects must never
   // stay in the scene eating draw calls for the whole session
@@ -6152,7 +6178,7 @@ function fakeShadow(parent, x, z, r) {
   m.position.set(x, 0.03, z);
   m.scale.set(r, r * 0.82, 1);
   m.renderOrder = 1;
-  m.visible = !shadowEnabled();
+  m.visible = contactShadowOn;
   m.matrixAutoUpdate = false; m.updateMatrix();
   parent.add(m);
   fakeShadows.push(m);
@@ -6160,7 +6186,7 @@ function fakeShadow(parent, x, z, r) {
 }
 /* static fake shadows (pillars / trees) collapse into one InstancedMesh */
 var _staticBlobs = [];
-function staticFakeShadow(x, z, r) { _staticBlobs.push([x, z, r]); }
+function staticFakeShadow(x, z, r) { /* scene objects cast no shadow (1.11.2) */ }
 function buildStaticFakeShadows(parent) {
   if (!_staticBlobs.length) return;
   blobAssets();
@@ -6176,7 +6202,7 @@ function buildStaticFakeShadows(parent) {
   inst.instanceMatrix.needsUpdate = true;
   inst.renderOrder = 1;
   inst.matrixAutoUpdate = false;   // identity transform, instances carry placement
-  inst.visible = !shadowEnabled();
+  inst.visible = contactShadowOn;
   parent.add(inst);
   fakeShadows.push(inst);
 }
@@ -6261,7 +6287,7 @@ function buildArena() {
   var ground = new THREE.Mesh(new THREE.PlaneGeometry(ARENA_RX * 2, ARENA_RZ * 2),
     new THREE.MeshLambertMaterial({ map: groundTex }));
   ground.rotation.x = -Math.PI / 2; ground.position.y = 0.01;
-  ground.receiveShadow = true; world.add(ground);
+  world.add(ground);
   groundMesh = ground;
 
   var parts = [];
@@ -6389,7 +6415,7 @@ function buildArena() {
   parts.push([new THREE.TorusGeometry(2.5, 0.1, 6, 20), 0xe8b73a, 0, 0.08, 0, Math.PI / 2, 0, 0]);
   parts.push([new THREE.CylinderGeometry(0.95, 1.15, 0.26, 8), 0xd6cbae, 0, 0.13, 0]);
   var decor = mergedMesh(parts);
-  decor.castShadow = true; decor.receiveShadow = true;
+  
   world.add(decor);
   buildStaticFakeShadows(world);
 
@@ -6414,7 +6440,7 @@ function buildArena() {
   });
   canopies.instanceMatrix.needsUpdate = true;
   if (canopies.instanceColor) canopies.instanceColor.needsUpdate = true;
-  canopies.castShadow = true;
+  
   world.add(canopies);
   /* decor-tier instanced dressing: fruit, bushes, rocks, grass tufts, flowers.
      Each family is ONE draw call and hides whole on the 流畅 tier. */
@@ -6565,10 +6591,8 @@ function buildArena() {
   /* Static scenery never moves: freeze local matrices so the per-render
      updateMatrixWorld walk skips recomposing them. Instance matrices on
      healRing / flag / islands still update; only mesh transforms fix.
-     Shadow audit: real shadows on 高清 at every fps cap -- one 2048 map,
-     casters are the merged decor + canopies + hero parts inside the +-27
-     ortho box that follows the camera; other tiers use instanced fake
-     blob shadows, so the shadow pass costs 0 draw calls there. */
+     Shadow audit: no shadow map on any tier (不开阴影, 1.11.2); the only
+     ground cue is one soft contact blob per hero, toggleable in settings. */
   [world, decorGroup, ground, decor, orbs, canopies, fruit, bushes, rocks, tufts,
    flowers, pollenPts, healRingMesh, flagMesh, islandDiscMesh, islandTreeMesh].forEach(function (o) {
     o.matrixAutoUpdate = false; o.updateMatrix();
@@ -6811,7 +6835,7 @@ function buildStickman(colorHex, weapon, team) {
     [new THREE.SphereGeometry(0.09, 8, 6), 0xffd94d, -0.34, 0.8, 0.18],
     [new THREE.SphereGeometry(0.09, 8, 6), 0xffd94d, 0.34, 0.8, 0.18]
   ], bodyMat);
-  torso.castShadow = true; hips.add(torso);
+  hips.add(torso);
   /* cape: tapered, scalloped hem, team-to-dark vertex gradient, one draw */
   var capeGeo = new THREE.PlaneGeometry(0.78, 1.12, 4, 5);
   var cpos = capeGeo.attributes.position, ccol = [];
@@ -6860,7 +6884,7 @@ function buildStickman(colorHex, weapon, team) {
     [new THREE.BoxGeometry(0.11, 0.46, 0.045), teamHex, 0.42, -0.14, -0.26, 0.15, 0, 0.38],
     [new THREE.BoxGeometry(0.1, 0.38, 0.045), darkHex, 0.3, -0.18, -0.3, 0.2, 0, 0.12]
   ], bodyMat);
-  head.castShadow = true; headG.add(head);
+  headG.add(head);
 
   // arms: shoulder pivot (pauldron + capsule upper arm) + forearm pivot (bracer + glove)
   function makeArm(side) {
@@ -6892,7 +6916,7 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.SphereGeometry(0.12, 9, 7), darkHex, 0, -0.5, 0],
       [new THREE.SphereGeometry(0.1, 9, 7), lightHex, 0, -0.5, 0.07, 0, 0, 0, 1, 1, 0.6]
     ], bodyMat);
-    thigh.castShadow = true; hip.add(thigh);
+    hip.add(thigh);
     var shin = new THREE.Group(); shin.position.y = -0.5; hip.add(shin);
     var shinMesh = mergedMesh([
       [new THREE.CapsuleGeometry(0.092, 0.3, 3, 8), colorHex, 0, -0.22, 0],
@@ -6922,7 +6946,7 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.BoxGeometry(0.035, 1.2, 0.042), 0xaec6dd, 0, 0.84, 0],
       [new THREE.ConeGeometry(0.072, 0.26, 4), 0xdfe9f5, 0, 1.62, 0, 0, Math.PI / 4, 0]
     ], wpnMat);
-    sword.castShadow = true; wpn.add(sword);
+    wpn.add(sword);
     wpn.rotation.x = Math.PI / 2.4;
   } else if (weapon === "staff") {
     var rod = mergedMesh([
@@ -6934,7 +6958,7 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.ConeGeometry(0.07, 0.34, 6), 0xe8b73a, 0.16, 1.42, 0, 0, 0, -0.55],
       [new THREE.SphereGeometry(0.06, 7, 6), 0xe8b73a, 0, -0.55, 0]
     ], wpnMat);
-    rod.castShadow = true; wpn.add(rod);
+    wpn.add(rod);
     var gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.25, 0),
       new THREE.MeshLambertMaterial({ color: 0xff8a3a, emissive: 0xaa4400, flatShading: true }));
     gem.position.y = 1.58; wpn.add(gem);
@@ -6951,7 +6975,7 @@ function buildStickman(colorHex, weapon, team) {
       [new THREE.ConeGeometry(0.05, 0.16, 6), 0xdfe9f5, 0.48, 0, 0, 0, 0, -Math.PI / 2],
       [new THREE.BoxGeometry(0.16, 0.12, 0.02), teamHex, -0.48, 0, 0]
     ], wpnMat);
-    bow.castShadow = true; wpn.add(bow);
+    wpn.add(bow);
     wpn.rotation.x = Math.PI / 2; wpn.rotation.y = 0.3;
   }
   // team ring under feet: solid core ring + dark outline ring (bright-ground readable)
@@ -7976,12 +8000,12 @@ function addEffect(mesh, dur, fn, pool, a, delay) {
    jitter = per-frame position shake (lightning), drag = velocity damping. */
 var ELEMENT_FX = {
   fire:    { grav: 1.5,  rise: 7.5, sway: 2.6, swirl: 0,   pull: 0,   jitter: 0,    drag: 1.6, lifeMul: 1.0,  sizeMul: 1.05, blend: "add" },
-  ice:     { grav: 6.5,  rise: 0,   sway: 0.25, swirl: 0,  pull: 0,   jitter: 0,    drag: 2.4, lifeMul: 1.25, sizeMul: 0.9,  blend: "add" },
+  ice:     { grav: 6.5,  rise: 0,   sway: 0.25, swirl: 0,  pull: 0,   jitter: 0,    drag: 2.4, lifeMul: 1.1, sizeMul: 0.9,  blend: "add" },
   thunder: { grav: 0.5,  rise: 0,   sway: 0,   swirl: 0,   pull: 0,   jitter: 0.55, drag: 3.2, lifeMul: 0.45, sizeMul: 0.8,  blend: "add" },
   wind:    { grav: 0.8,  rise: 2.2, sway: 1.2, swirl: 7.5, pull: 0,   jitter: 0,    drag: 0.7, lifeMul: 1.15, sizeMul: 0.95, blend: "add" },
   light:   { grav: -1.5, rise: 5.5, sway: 0.4, swirl: 1.6, pull: 0,   jitter: 0,    drag: 1.2, lifeMul: 1.1,  sizeMul: 0.9,  blend: "add" },
-  dark:    { grav: 0.6,  rise: 1.4, sway: 0.7, swirl: 3.2, pull: 6.5, jitter: 0,    drag: 1.4, lifeMul: 1.3,  sizeMul: 1.15, blend: "normal" },
-  poison:  { grav: 3.4,  rise: -1.2, sway: 0.8, swirl: 0.8, pull: 0,  jitter: 0,    drag: 2.0, lifeMul: 1.7,  sizeMul: 1.2,  blend: "normal" },
+  dark:    { grav: 0.6,  rise: 1.4, sway: 0.7, swirl: 3.2, pull: 6.5, jitter: 0,    drag: 1.4, lifeMul: 1.15,  sizeMul: 1.15, blend: "normal" },
+  poison:  { grav: 3.4,  rise: -1.2, sway: 0.8, swirl: 0.8, pull: 0,  jitter: 0,    drag: 2.0, lifeMul: 1.35,  sizeMul: 1.2,  blend: "normal" },
   water:   { grav: 11,   rise: 0,   sway: 0.3, swirl: 0,   pull: 0,   jitter: 0,    drag: 0.5, lifeMul: 0.95, sizeMul: 0.95, blend: "normal" },
   earth:   { grav: 13,   rise: 0,   sway: 0,   swirl: 0,   pull: 0,   jitter: 0,    drag: 0.35, lifeMul: 1.05, sizeMul: 1.05, blend: "normal" },
   none:    { grav: 9.5,  rise: 0,   sway: 0.3, swirl: 0,   pull: 0,   jitter: 0,    drag: 1.0, lifeMul: 1.0,  sizeMul: 1.0,  blend: "normal" }
@@ -8167,7 +8191,7 @@ function spawnParticles(x, y, z, color, count, speed, up, size, life, opts) {
   var efx = opts.element ? elementFxOf(opts.element) : null;
   /* overdraw control: when the screen is already busy, secondary particles
      thin out first -- size and life are capped, resolution never drops */
-  var busyK = G.effects.length > fxBudget() * 0.65 ? 0.55 : 1;
+  var busyK = G.effects.length > fxBudget() * 0.55 ? 0.45 : 1;
   count = Math.max(count <= 1 ? 1 : 2, Math.round(count * particleMul() * busyK));
   if (count > P_MAX) count = P_MAX;
   var sys = particleSystem();
@@ -8209,11 +8233,11 @@ function spawnParticles(x, y, z, color, count, speed, up, size, life, opts) {
   sys.pts.material.blending = blend === "add" ? THREE.AdditiveBlending : THREE.NormalBlending;
   sys.baseOpacity = blend === "add" ? 0.88 : 0.96;
   sys.pts.material.opacity = sys.baseOpacity;
-  var sizeCap = qualityIdx === 0 ? 0.72 : 0.92;
+  var sizeCap = qualityIdx === 0 ? 0.65 : 0.8;
   sys.pts.material.size = clamp((size || 0.42) * (efx ? efx.sizeMul : 1), 0.12, sizeCap);
   var dur = (life || 0.65) * (efx ? efx.lifeMul : 1);
-  if (qualityIdx === 0) dur *= 0.8;              // shorter residue on 流畅
-  if (targetFps >= 120) dur *= 0.85;
+  if (qualityIdx === 0) dur *= 0.75;             // shorter residue on 流畅
+  if (targetFps >= 120) dur *= 0.75;
   addEffect(sys.pts, dur, particleFx, "particles").sys = sys;
 }
 function spawnElementParticles(x, y, z, sk, count, speed, up, size, life, opts) {
@@ -11358,7 +11382,7 @@ function askResetSkills() {
 }
 function askResetAll() {
   showConfirm("重置全部？",
-    "技能、套装、历史创作、英雄、难度、画质（均衡）、帧率、视角、声音、打击感和性能诊断将全部恢复默认，并清掉本设备保存，下次打开也是默认状态。",
+    "技能、套装、历史创作、英雄、难度、画质（均衡）、帧率、视角、声音、打击感、脚下假影和性能诊断将全部恢复默认，并清掉本设备保存，下次打开也是默认状态。",
     function () {
       suppressSave++;          // applying defaults must not re-write the save
       try {
@@ -11368,6 +11392,7 @@ function askResetAll() {
         setQuality(1);
         setTargetFps(60);
         setDiag(false);
+        setContactShadow(true);
         setShakeLevel(1);
         setHitStop(true);
         camSet.dist = CAM_DEFAULTS.dist; camSet.pitch = CAM_DEFAULTS.pitch; camSet.fov = CAM_DEFAULTS.fov;
@@ -11496,6 +11521,9 @@ function buildStartScreen() {
   document.querySelectorAll(".diagPick").forEach(function (b) {
     b.addEventListener("click", function () { audio(); setDiag(+b.getAttribute("data-diag") === 1); });
   });
+  document.querySelectorAll(".shadowPick").forEach(function (b) {
+    b.addEventListener("click", function () { audio(); setContactShadow(+b.getAttribute("data-shadow") === 1); });
+  });
   document.querySelectorAll(".shakePick").forEach(function (b) {
     b.addEventListener("click", function () { audio(); setShakeLevel(+b.getAttribute("data-shake")); });
   });
@@ -11504,6 +11532,7 @@ function buildStartScreen() {
   });
   syncFpsUi();
   syncDiagUi();
+  syncShadowUi();
   syncFeelUi();
   var qualityBtn = document.getElementById("qualityBtn");
   if (qualityBtn) bindPress(qualityBtn, function () {
@@ -11733,14 +11762,15 @@ function perfStats() {
     dpr: Math.round((window.devicePixelRatio || 1) * 100) / 100,
     prCeiling: Math.round(prCeiling() * 100) / 100,
     prFloor: Math.round(prFloor() * 100) / 100,
-    shadowMap: shadowEnabled() ? quality().shadow : 0,
+    shadowMap: 0, contactShadow: contactShadowOn,
+    frameBudgetMs: Math.round(frameBudgetMs() * 10) / 10, prStart: Math.round(prStart() * 100) / 100,
     groundTex: groundTex && groundTex.image ? groundTex.image.width + "x" + groundTex.image.height : "-",
     anisotropy: groundTex ? groundTex.anisotropy : 0,
     projectiles: G.projectiles.length, drawObjects: 0,
     geometries: renderer ? renderer.info.memory.geometries : 0,
     textures: renderer ? renderer.info.memory.textures : 0,
     programs: renderer && renderer.info.programs ? renderer.info.programs.length : 0,
-    fillMPix: 0, shadow: shadowEnabled(),
+    fillMPix: 0, shadow: false,
     preload: { done: PRELOAD.done, ms: PRELOAD.ms, rigs: PRELOAD.rigs,
       fxMeshes: PRELOAD.fxMeshes, particles: PRELOAD.particles, projectiles: PRELOAD.projectiles },
     trauma: Math.round(camTrauma * 100) / 100,
@@ -11775,7 +11805,7 @@ function updateDiag(dt) {
   var txt =
     "FPS " + st.fps + "（上限 " + st.targetFps + " · 屏 " + st.refreshHz + "Hz）\n" +
     "帧时间 avg " + st.avgMs.toFixed(1) + " · p95 " + st.p95Ms.toFixed(1) +
-      " · max " + st.maxMs.toFixed(1) + " ms\n" +
+      " · max " + st.maxMs.toFixed(1) + " ms（预算 " + st.frameBudgetMs.toFixed(1) + "）\n" +
     "逻辑 " + st.logicMs.toFixed(2) + "ms · 渲染提交 " + st.renderMs.toFixed(2) + "ms\n" +
     "drawCalls " + st.drawCalls + " / " + st.drawBudget +
       " · 三角面 " + st.triangles + " / " + TRI_BUDGET + "\n" +
@@ -11787,7 +11817,7 @@ function updateDiag(dt) {
       " · 弹道 " + st.projectiles + " · 对象 " + st.drawObjects + "\n" +
     "填充 " + st.fillMPix.toFixed(2) + " MPix · 几何 " + st.geometries +
       " · 纹理 " + st.textures + " · 程序 " + st.programs +
-      " · 阴影 " + (st.shadow ? "真" + st.shadowMap : "软假阴影") +
+      " · 阴影 关（脚下假影 " + (st.contactShadow ? "开" : "关") + "）" +
       " · 预载 " + (st.preload.done ? st.preload.ms + "ms/人物" + st.preload.rigs + "/特效" + st.preload.fxMeshes : "未完成") +
       " · 震屏 " + st.trauma + " · 顿帧 " + (st.hitStop ? "中" : "-") +
       (netOnline() ? "\n联机 " + (NET.pingMs >= 0 ? NET.pingMs + "ms" : "--") +
@@ -12022,16 +12052,6 @@ function frame(ts) {
     } else if (G.mode === "ended" && G.player) {
       camera.position.set(G.player.x, 13, G.player.z + 11);
       camera.lookAt(G.player.x, 1, G.player.z);
-    }
-    // shadow box tracks the follow target (quantized) so the +-27 ortho
-    // frustum keeps its texel density anywhere on the 96-long island
-    if (sunLight) {
-      var sqx = Math.round(camTarget.x / 2) * 2, sqz = Math.round(camTarget.z / 2) * 2;
-      if (sqx !== _sunQX || sqz !== _sunQZ) {
-        _sunQX = sqx; _sunQZ = sqz;
-        sunLight.position.set(sqx + 28, 44, sqz + 18);
-        sunLight.target.position.set(sqx, 0, sqz);
-      }
     }
     updateAdaptivePr(rawDt, actualMs);
     logicMsEma = logicMsEma * 0.92 + (performance.now() - logicT0) * 0.08;
